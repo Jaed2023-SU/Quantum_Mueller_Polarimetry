@@ -1,0 +1,507 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=.76in,headheight=15pt,footskip=25pt]{geometry}
+\usepackage{kotex,fontspec,amsmath,amssymb,mathtools,booktabs,tabularx,array,graphicx,xcolor,enumitem,fancyhdr,hyperref,listings,caption,tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\setmainfont{Liberation Serif}
+\setsansfont{Liberation Sans}
+\setmonofont{DejaVu Sans Mono}[Scale=.83]
+\setmainhangulfont{NanumMyeongjo}
+\setsanshangulfont{NanumGothic}
+\definecolor{navy}{HTML}{193A54}\definecolor{blue}{HTML}{497DB2}\definecolor{green}{HTML}{32856C}\definecolor{light}{HTML}{F1F5F8}
+\hypersetup{colorlinks=true,linkcolor=navy,urlcolor=blue,pdftitle={Unified Quantum EAPT - Technical Manual}}
+\pagestyle{fancy}\fancyhf{}\fancyhead[L]{\small\sffamily\color{navy} QUANTUM EAPT / TECHNICAL MANUAL}\fancyhead[R]{\small\sffamily 2026.12.04}\fancyfoot[L]{\small\color{gray} Polarization-qubit process tomography}\fancyfoot[R]{\small\thepage}
+\setlength{\parindent}{0pt}\setlength{\parskip}{5pt}\setlength{\emergencystretch}{2em}\renewcommand{\arraystretch}{1.16}
+\setlist{nosep,leftmargin=1.5em}\captionsetup{font=small,labelfont=bf,skip=4pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}\newcommand{\Tr}{\operatorname{Tr}}\newcommand{\norm}[1]{\lVert#1\rVert}
+\lstset{language=Python,basicstyle=\ttfamily\small,keywordstyle=\color{navy}\bfseries,commentstyle=\color{green},stringstyle=\color{blue},backgroundcolor=\color{light},breaklines=true,columns=fullflexible,showstringspaces=false,aboveskip=5pt,belowskip=5pt,xleftmargin=5pt,xrightmargin=5pt}
+\tikzset{nb/.style={draw=navy!65,rounded corners=2pt,fill=light,align=center,inner sep=5pt,font=\small},arr/.style={-{Stealth[length=2mm]},draw=navy!80,thick}}
+\begin{document}
+
+{\sffamily\small\color{blue}\bfseries TECHNICAL REPORT \hfill 04 DECEMBER 2026}\par\vspace{10pt}
+{\sffamily\LARGE\bfseries\color{navy} Unified Quantum EAPT\\[3pt] Algorithms and User Manual}\par\vspace{5pt}
+{\large Polarization-qubit process tomography: CP-only (NTP) / CPTP}\par\vspace{8pt}\hrule\vspace{8pt}
+\textbf{Files:} \code{Quantum_EAPT.py},\linebreak[0] \code{test_Quantum_EAPT.py}. This report consolidates the original integration explanation against the actual source and newly rerun tests. It is the standalone English edition, typeset with XeLaTeX on US Letter paper.
+\section*{Executive summary}
+The two models differ in their CP/TP parameterizations but share a measurement model, Poisson deviance, analytic-Jacobian optimization, and export API. The 36 polarization coincidence settings enable a comparison between a CP-only estimate that permits relative PDL and a trace-preserving estimate. NTP is not an absolute-loss CP-TNI model.
+
+\par\noindent\begin{tabularx}{\linewidth}{Y Y}\toprule
+Feature & Unified implementation \\
+\midrule
+Input & Notebook raw CSV, labeled CSV, $6\times6$ array \\
+NTP / CPTP & Normalized Cholesky factor / QR Kraus isometry \\
+Forward model & Direct Choi contraction; optional calibration \\
+Optimization & Poisson deviance, analytic Jacobian, multiple starts \\
+Output & Real/imag CSV with Pauli labels, diagnostics \\
+Verification & All supplied synthetic regression tests passed \\
+\bottomrule
+\end{tabularx}\par
+
+\vspace{4pt}\textbf{Scope.} The source files were not modified. The actual instruments and the user's macOS/Python 3.12.4 environment were not reproduced. The overwrite guidance preserves the original default and shows how to opt in at the call site.
+\clearpage\setcounter{tocdepth}{2}\tableofcontents
+\clearpage
+\section{Architecture and changes from the legacy code}
+\begin{center}\begin{tikzpicture}[node distance=5mm]
+\node[nb,text width=11cm] (a) {Raw CSV / labeled CSV / $6\times6$ array};
+\node[nb,below=of a,text width=11cm] (b) {\code{__init__}, \code{load_counts}, source and measurement design};
+\node[nb,below left=8mm and -5.6cm of b,text width=5.3cm,fill=blue!9] (n) {NTP: normalized Cholesky\\$B=\sqrt{2}T/\norm{T}_F$};
+\node[nb,right=6mm of n,text width=5.3cm,fill=green!9] (c) {CPTP: reduced QR\\$A=QR,\ Q^\dagger Q=I$};
+\node[nb,below=9mm of $(n.south)!0.5!(c.south)$,anchor=north,text width=11cm] (j) {Common $J=BB^\dagger$, $\mu_a=\alpha e_a\Tr(F_aJ)+b_a$};
+\node[nb,below=of j,text width=11cm] (l) {Poisson deviance + analytic Jacobian + TRF};
+\node[nb,below=of l,text width=11cm] (o) {Result dictionary: $\chi,J,K_\mu,\rho_{out}$; \code{save_chi}};
+\draw[arr](a)--(b);\draw[arr](b.south)-|(n.north);\draw[arr](b.south)-|(c.north);\draw[arr](n.south)|-($(j.north)+(0,2mm)$)-|(j.north);\draw[arr](c.south)|-($(j.north)+(0,2mm)$)-|(j.north);\draw[arr](j)--(l);\draw[arr](l)--(o);
+\end{tikzpicture}\end{center}
+\par\noindent\begin{tabularx}{\linewidth}{Y Y Y }\toprule
+Feature & Legacy NTP / CPTP & Unified \\
+\midrule
+CSV & Raw preprocessing; CPTP expects array & Direct raw loading; label-based mapping \\
+CP / TP & Cholesky / QR & Both constraints retained \\
+Kraus extraction & Repeated NTP eigendecomposition & Direct factor columns \\
+Prediction & Repeated Kraus and projector operations & Precomputed $F_a$ and Choi contraction \\
+Statistics & Pearson residual & Poisson deviance \\
+Jacobian & Finite difference & Analytic \\
+Initialization & Identity based & Linear inversion, mixed identity, random \\
+Calibration/export & Limited / separate exporters & SPAM, exposure, background / shared API \\
+\bottomrule
+\end{tabularx}\par
+
+The selected Bell state is consistently applied to final predictions, eliminating the legacy NTP Bell-state forwarding bug. Source: unified code lines 35--69, 197--210, 278--376, 411--545.
+\clearpage
+\section{Measurement data and basis conventions}
+The notebook's final \code{Tomo_result} is $36\times3$: Signal, Idler, count. Scientific notation emitted by \code{np.savetxt} is accepted. Mapping uses labels, not the Signal-outer/Idler-inner acquisition order.
+\begin{lstlisting}
+np.savetxt("sample.csv", Tomo_result, delimiter=",")
+# Example raw rows: 1,1,357 ; 1,2,2651 ; ...
+# Labeled header: Signal,Idler,count
+# Labeled rows: H,H,357 ; H,V,2651 ; ...
+\end{lstlisting}
+
+\[
+N_{ij}=N(\mathrm{Idler}_i,\mathrm{Signal}_j),\qquad i,j\in\{H,V,D,A,R,L\}.
+\]
+\begin{center}\begin{tikzpicture}[scale=.66]
+\foreach \p [count=\i from 0] in {H,V,D,A,R,L}{\node at (\i+.5,6.35){\p};\node at (-.3,5.5-\i){\p};}
+\foreach \i in {0,...,5}{\foreach \j in {0,...,5}{\pgfmathtruncatemacro{\v}{100*(\j+1)+\i+1}\fill[blue!8] (\j,5-\i) rectangle +(1,1);\draw[navy!35] (\j,5-\i) rectangle +(1,1);\node[font=\small] at (\j+.5,5.5-\i){\v};}}
+\node at (3,7){Signal};\node[rotate=90] at (-.85,3){Idler};
+\end{tikzpicture}\end{center}
+The figure is the synthetic label-mapping example used in the tests, not measured data. Use the loader to avoid transpose errors from naive reshaping.
+\[
+|H\rangle=\binom10,\quad |V\rangle=\binom01,\quad |D/A\rangle=\frac{|H\rangle\pm|V\rangle}{\sqrt2},\quad |R/L\rangle=\frac{|H\rangle\mp i|V\rangle}{\sqrt2}.
+\]
+\[
+\mathcal B_P=(I,X,Y,Z),\quad \mathcal B_S=(I,Z,X,Y),\quad P_i=|i\rangle\langle i|.
+\]
+\[
+|\Phi^\pm\rangle=(|HH\rangle\pm|VV\rangle)/\sqrt2,\quad |\Psi^\pm\rangle=(|HV\rangle\pm|VH\rangle)/\sqrt2.
+\]
+The bipartite basis is $[HH,HV,VH,VV]$, with Idler/reference first. Verify R/L against the actual analyzer calibration. \code{load_counts} requires 36 unique settings and finite nonnegative counts. The constructor rejects all-zero data. Experimental Poisson observations should be integers; fractional counts are accepted for synthetic expectation-value tests. The three headers Signal, Idler, count are case-insensitive and may be reordered. Source: lines 71--160.
+\clearpage
+\section{Mathematical structure of CP and TP constraints}
+The Choi convention is input/reference first, output second. Vectorization is column-major (Fortran order).
+\[
+J=\sum_{ij}|i\rangle\langle j|\otimes\mathcal E(|i\rangle\langle j|)
+=\sum_k\operatorname{vec}(K_k)\operatorname{vec}(K_k)^\dagger.
+\]
+\[
+\mathcal E(\rho)=\sum_k K_k\rho K_k^\dagger,
+\quad G=\sum_kK_k^\dagger K_k,
+\quad \Tr_{out}J=G^T.
+\]
+\subsection{NTP: Cholesky factor}
+\[
+T=\begin{pmatrix}t_0&0&0&0\\t_4+it_5&t_1&0&0\\t_6+it_7&t_{10}+it_{11}&t_2&0\\t_8+it_9&t_{12}+it_{13}&t_{14}+it_{15}&t_3\end{pmatrix},\quad
+B=\frac{\sqrt2 T}{\norm{T}_F},\quad J=BB^\dagger.
+\]
+\[
+\mathbf v^\dagger J\mathbf v=\norm{B^\dagger\mathbf v}^2\ge0,\qquad \Tr J=2.
+\]
+CP is structural; TP is not imposed. Reshaping column $B_{:k}$ to $2\times2$ yields a Kraus operator without repeated eigendecomposition. The 16 real parameters include a scale gauge, leaving 15 physical degrees of freedom for a generic normalized CP map.
+\subsection{CPTP: QR Kraus isometry}
+\[
+A\in\mathbb C^{2r\times2},\quad A=QR,\quad Q^\dagger Q=I_2,\quad
+Q=\begin{pmatrix}K_1\\\vdots\\K_r\end{pmatrix},\quad
+\sum_{k=1}^rK_k^\dagger K_k=I_2.
+\]
+\[
+B=[\operatorname{vec}(K_1),\ldots,\operatorname{vec}(K_r)],\quad J=BB^\dagger.
+\]
+CP follows from the Kraus representation; QR enforces TP. Choose $r=1,2,3,4$; $r=4$ covers all qubit CPTP channels. At full rank the 32 real parameters have four QR gauge and 16 Kraus unitary-mixing redundancies, leaving 12 physical degrees of freedom. The QR diagonal phase is canonicalized.
+\textbf{Absolute-loss limitation.} NTP fixes $\Tr J=2$. If $G\preceq I$ also held, $\Tr G=2$ would imply $G=I$. Non-TP NTP estimates thus represent relative transmission, not the absolute scale of a passive CP-TNI map. An eigenvalue of $G$ above one is not evidence of physical gain. Source: lines 223--270, 278--329.
+\clearpage
+\section{Direct Choi forward model and calibration}
+The calibrated input state $\rho_s$ and analyzer effects $E_i^{(r)}, E_j^{(s)}$ define the general EAPT prediction. Each effect satisfies $0\preceq E\preceq I$; the six settings need not form a single six-outcome POVM.
+\[
+\rho_s=\sum_{u,v}R_{uv}\otimes|u\rangle\langle v|,\qquad
+C^{(i)}_{uv}=\Tr(E_i^{(r)}R_{uv}),
+\]
+\[
+F_{ij}=(C^{(i)})^T\otimes E_j^{(s)},\quad
+p_{ij}=\Tr(F_{ij}J),\quad
+\boxed{\mu_{ij}=\alpha e_{ij}p_{ij}+b_{ij}}.
+\]
+Here $\alpha$ is the common count scale, $e_{ij}>0$ is known relative exposure/brightness correction, and $b_{ij}\ge0$ is the known expected background count. Both $e$ and $b$ may be scalar or $6\times6$ arrays. For ideal $|\Phi^+\rangle$, $F_{ij}=(P_i\otimes P_j)/2$. For $|\Psi^+\rangle$, $F_{ij}=(X\otimes I)^\dagger(P_i\otimes P_j)(X\otimes I)/2$. The general formula covers the other Bell states and arbitrary calibrated sources.
+\begin{lstlisting}
+p = np.einsum("aij,ji->a",
+              self.measurement_operators, J).real
+# public prediction: round-off clipping, no numerical floor
+mu = intensity * exposure * np.maximum(p, 0) + accidentals
+\end{lstlisting}
+
+\textbf{Identifiability.} Expand $J=\sum_b x_bH_b$ in a Hermitian basis $H_b$. The design matrix is $D_{ab}=e_a\Tr(F_aH_b)$, with 36 rows and 16 columns. Rank 16 is required to identify a general process uniquely. Large \code{design_condition} may amplify noise. Rank-deficient models are rejected by default; \code{allow_rank_deficient=True} permits them with a warning, not a uniqueness guarantee. A condition number above $10^8$ triggers a warning.
+
+\textbf{SPAM limitations.} Known source density matrices and POVMs can be included, but a single coincidence dataset does not automatically separate sample, source and detector. Polarization-dependent efficiency and source imbalance may create apparent PDL. Ignored uniform background may appear as depolarization. Source: lines 35--69, 162--220, 272--275.
+\clearpage
+\section{Poisson likelihood and analytic Jacobian}
+For independent Poisson counts $n_a\sim\mathrm{Poisson}(\mu_a)$, the negative log-likelihood is $\sum_a(\mu_a-n_a\log\mu_a)$ up to constants. Unlike the legacy Pearson objective, the unified code minimizes the Poisson deviance.
+\[
+D=2\sum_a\left[\mu_a-n_a+n_a\log\frac{n_a}{\mu_a}\right],\qquad
+r_a=\operatorname{sgn}(\mu_a-n_a)\sqrt{D_a},\quad D=\sum_a r_a^2.
+\]
+\[
+\frac{\partial r_a}{\partial\mu_a}=\frac{1-n_a/\mu_a}{r_a},\quad
+\lim_{\mu_a\to n_a>0}\frac{\partial r_a}{\partial\mu_a}=1/\sqrt{n_a},\quad
+n_a=0:\ r_a=\sqrt{2\mu_a}.
+\]
+\[
+\mu_a^{fit}=\alpha e_a\max(p_a,0)+b_a+10^{-12},\qquad
+\alpha=s\exp(z),\quad s=\max(\textstyle\sum n_a/9,1).
+\]
+A series expansion in $u=(\mu-n)/n$ avoids cancellation near $\mu=n$. The log-intensity coordinate $z$ is bounded to $[-50,50]$. The public prediction excludes the additive floor; final \code{predicted} can therefore differ from the internal objective mean by $10^{-12}$. Strictly, this is a Poisson objective with a tiny numerical floor and a local series approximation.
+\subsection{Common derivative and NTP derivative}
+\[
+\partial_k J=(\partial_k B)B^\dagger+B(\partial_kB)^\dagger,
+\quad \mathcal J_{ak}=\frac{\partial r_a}{\partial\mu_a}\alpha e_a\Tr(F_a\partial_kJ).
+\]
+\[
+T=\sum_k t_kT_k,\quad
+\partial_k B=\frac{\sqrt2}{\norm{T}_F}\left(T_k-T\frac{\operatorname{Re}\Tr(T^\dagger T_k)}{\norm{T}_F^2}\right).
+\]
+\[
+\partial_z\mu_a=\alpha e_a\max(p_a,0).
+\]
+\subsection{CPTP QR derivative}
+\[
+Y=dA\,R^{-1},\quad X=Q^\dagger Y,\quad L=\operatorname{tril}(X,-1),
+\]
+\[
+S=L-L^\dagger+i\operatorname{diag}(\operatorname{Im}\operatorname{diag}X),\quad
+ dQ=Y-QX+QS.
+\]
+This derivative is valid for full-column-rank $A$. A start may fail when QR rank deficiency is detected. The derivative of clipped negative round-off probabilities is set to zero. The Jacobian is passed to \code{least_squares(method="trf")}. Source: lines 278--376, 449--452.
+\clearpage
+\section{Initialization, computational efficiency and constraints}
+\textbf{Initialization.} Solve $D\mathbf w\approx\mathbf n-\mathbf b$ by linear least squares to estimate an unnormalized Choi matrix. Hermitian symmetrization, negative-eigenvalue clipping, trace-two normalization and a $10^{-4}$ maximally mixed Choi admixture produce a positive-definite start. The second start is the identity Choi with a $10^{-3}$ mixed component; further starts use random PSD Choi matrices. CPTP initialization uses the selected $r$ eigenvectors to construct Kraus operators and applies QR. Background subtraction is for initialization only; raw counts enter the likelihood.
+
+\textbf{Selection.} The lowest finite objective is selected irrespective of solver success. Always inspect \code{success}, \code{result.message}, \code{start_costs}, and \code{start_failures}. A nonconverged winning result triggers a warning and the default exporter refuses to save it.
+\par\noindent\begin{tabularx}{\linewidth}{Y Y Y }\toprule
+Quantity & NTP & CPTP ($r=4$) \\
+\midrule
+Optimization variables (with intensity) & 17 & 33 \\
+Jacobian & 36 $\times$ 17 & 36 $\times$ 33 \\
+Physical channel degrees of freedom & 15 & 12 \\
+Extra finite-difference evaluations (legacy) & 17 & 33 \\
+Unified analytic Jacobian & No per-coordinate reevaluation & No per-coordinate reevaluation \\
+\bottomrule
+\end{tabularx}\par
+
+The following dense-operation scaling is a theoretical extension to dimension $d$; the implementation itself is fixed to $d=2$.
+\par\noindent\begin{tabularx}{\linewidth}{Y Y Y }\toprule
+Operation & Legacy & Improved \\
+\midrule
+NTP Kraus extraction & $O(d^6)$ (Choi + eig) & $O(d^4)$ (factor columns) \\
+CPTP QR & $O(rd^3)$ & $O(rd^3)$ \\
+Choi construction & NTP $O(d^6)$ & $O(rd^4)$; $O(d^6)$ at $r=d^2$ \\
+Projection $M$ settings & $O(Md^6)$ & $O(Md^4)$ \\
+\bottomrule
+\end{tabularx}\par
+
+Unnecessary eigendecomposition, repeated Kronecker products and finite differences are removed. Total fitting time depends on rank, conditioning, start count and the SciPy/BLAS environment. No wall-clock speedup factor was measured in this verification. Gauge redundancy, PSD boundaries and local nonlinear optimization remain limitations. Source: lines 378--461.
+\clearpage
+\section{Environment and basic usage}
+Use Python 3.10 or newer with NumPy and SciPy. Pandas and Matplotlib are optional. Place \code{Quantum_EAPT.py} and the measurement CSV in the working directory, along with \code{test_Quantum_EAPT.py}. In Jupyter, select the kernel for the intended interpreter.
+\begin{lstlisting}
+python -m pip install numpy scipy
+python test_Quantum_EAPT.py
+\end{lstlisting}
+
+\subsection{Run both models (recommended)}
+\begin{lstlisting}
+from Quantum_EAPT import Quantum_EAPT
+FileName = "QWP_CW14deg_20260507"
+DirName = "./QPT_Results_20261204"
+qpt = Quantum_EAPT(counts=FileName + ".csv",
+                   bell_state_name="Psi+")
+results = qpt.run_all(mode="both", file_name=FileName,
+                      output_dir=DirName, overwrite=True)
+chi_ntp = results["NTP"]["chi"]
+chi_cptp = results["CPTP"]["chi"]
+for mode, res in results.items():
+    print(mode, res["success"], res["fval"])
+    print(res["diagnostics"]["PDL_dB"])
+\end{lstlisting}
+
+\code{run_all} returns a dictionary keyed by mode and stores fits in \code{qpt.results}. Omitting the filename disables export. \code{overwrite=True} replaces same-named outputs during repeated analysis.
+\subsection{One model and manual export}
+\begin{lstlisting}
+result = qpt.fit(mode="NTP")
+paths = qpt.save_chi(file_name=FileName + "_NTP",
+                     output_dir=DirName, mode="NTP",
+                     overwrite=True)
+# Alternatively, a rank-one CPTP (unitary) model:
+result_u = qpt.fit(mode="CPTP", n_kraus=1)
+print(result_u["result"].message)
+\end{lstlisting}
+
+\code{run_all(mode="NTP", file_name=...)} does not append an automatic \code{_NTP} suffix. Mode suffixes are added only for \code{mode="both"}. Repeated \code{fit} calls replace the corresponding mode in the instance. Choosing $r<4$ imposes a rank model that may bias an estimate if the true rank is higher.
+\clearpage
+\section{Detailed API: input and calibration}
+\par\noindent\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{.34\linewidth} >{\raggedright\arraybackslash}p{.19\linewidth} Y}\toprule
+Constructor argument & Shape / default & Purpose \\
+\midrule
+\code{counts} & CSV path / $6\times6$ array & Measured data \\
+\code{bell_state_name} & \code{"Psi+"} & Select Bell state \\
+\code{source_state} & $4\times4$, None & Calibrated input density matrix \\
+\code{reference_povms} & $6\times2\times2$, None & Idler effects \\
+\code{channel_povms} & $6\times2\times2$, None & Signal effects \\
+\code{accidentals} & scalar / $6\times6$, 0 & Expected background counts \\
+\code{exposure} & scalar / $6\times6$, 1 & Positive relative exposure \\
+\code{allow_rank_deficient} & False & Opt into non-identifiable model \\
+\bottomrule
+\end{tabularx}\par
+
+\subsection{Calibrated source / analyzer / background example}
+\begin{lstlisting}
+import numpy as np
+from Quantum_EAPT import Quantum_EAPT as E
+P = E.projector_list()
+# Illustrative inputs: replace with calibrated measurements.
+v = np.array([0, np.sqrt(.6), 1j*np.sqrt(.4), 0])
+rho_source = .95*np.outer(v, v.conj()) + .05*np.eye(4)/4
+eta_ref = np.linspace(.7, .95, 6)
+eta_sig = np.linspace(.6, .99, 6)
+idler_povms = eta_ref[:, None, None] * P
+signal_povms = eta_sig[:, None, None] * P
+background_counts = np.full((6, 6), 2.0)
+relative_exposure = np.ones((6, 6))
+qpt = E(FileName + ".csv", source_state=rho_source,
+        reference_povms=idler_povms,
+        channel_povms=signal_povms,
+        accidentals=background_counts,
+        exposure=relative_exposure)
+print(qpt.design_rank, qpt.design_condition)
+results = qpt.run_all(mode="both")
+\end{lstlisting}
+
+The values above are illustrative, not experimental calibrations. Do not double-count a detector efficiency in both POVM and exposure. The source must be Hermitian, PSD and trace one; \code{source_state} overrides the Bell-state choice. All setting arrays follow Idler-row, Signal-column convention. A fully mixed source cannot identify a general process. For a calibrated source, NTP \code{rho_out} need not have unit trace.
+\clearpage
+\section{Detailed API: optimization and result dictionary}
+\par\noindent\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{.34\linewidth} >{\raggedright\arraybackslash}p{.19\linewidth} Y}\toprule
+fit argument & Default & Description \\
+\midrule
+\code{mode} & NTP & NTP / CPTP (CP, CP-ONLY aliases) \\
+\code{n_kraus} & 4 & 1--4 for CPTP only; 4 for both \\
+\code{n_starts}, \code{seed} & 2, 1 & Number of starts and RNG seed \\
+\code{max_nfev} & 2000 & Max evaluations per start \\
+\code{ftol}, \code{xtol}, \code{gtol} & $10^{-10}$ & Objective / step / gradient tolerance \\
+\code{verbose} & 0 & SciPy progress output \\
+\bottomrule
+\end{tabularx}\par
+
+\begin{lstlisting}
+r = qpt.fit("CPTP", n_kraus=4, n_starts=3, seed=1,
+            max_nfev=3000, ftol=1e-10, xtol=1e-10,
+            gtol=1e-10, verbose=0)
+print(r["success"], r["result"].message, r["start_costs"])
+\end{lstlisting}
+
+\par\noindent\begin{tabularx}{\linewidth}{Y Y}\toprule
+Key & Type / meaning \\
+\midrule
+\code{mode}, \code{success} & String / optimizer convergence status \\
+\code{chi}, \code{J} & $4\times4$ complex; chi, Choi \\
+\code{kraus}, \code{n_kraus} & Kraus list, factor-column count (not minimal rank) \\
+\code{rho_out}, \code{predicted} & $4\times4$ output, $6\times6$ expected counts \\
+\code{intensity}, \code{fval},\newline \code{poisson_deviance} & $\alpha$, $D=2$ SciPy cost \\
+\code{diagnostics}, \code{result} & Physical diagnostics dictionary / OptimizeResult \\
+\code{start_costs}, \code{start_failures} & Finite costs and failure messages \\
+\code{saved_paths} & Real/imag paths when \code{run_all} exports \\
+\bottomrule
+\end{tabularx}\par
+
+\textbf{Caution.} \code{success=True} indicates a solver termination condition, not certified global optimality or physical accuracy of the estimated sample. Increase \code{n_starts} and compare costs, diagnostics and residuals. Fit options in \code{run_all} apply to both models, so test reduced Kraus rank with a separate CPTP fit.
+\clearpage
+\section{CSV export and downstream analysis}
+\[
+ a_{km}=\tfrac12\Tr(P_m^\dagger K_k),\qquad \chi_{mn}=\sum_k a_{km}a_{kn}^*,\qquad
+ \mathcal E(\rho)=\sum_{mn}\chi_{mn}P_m\rho P_n^\dagger.
+\]
+\code{save_chi} writes both $I,X,Y,Z$ row and column labels and 17 significant digits. Supply a basename to \code{file_name} and the folder separately via \code{output_dir}. The following files are generated by \code{run_all(mode="both")}.
+\begin{lstlisting}
+sample_NTP_chi_real.csv
+sample_NTP_chi_imag.csv
+sample_CPTP_chi_real.csv
+sample_CPTP_chi_imag.csv
+# Example real CSV: identity channel
+Pauli,I,X,Y,Z
+I,1,0,0,0
+X,0,0,0,0
+Y,0,0,0,0
+Z,0,0,0,0
+\end{lstlisting}
+
+\subsection{Reload saved results}
+\begin{lstlisting}
+from pathlib import Path
+import numpy as np
+prefix = Path(DirName) / (FileName + "_NTP")
+real = np.loadtxt(str(prefix) + "_chi_real.csv",
+                  delimiter=",", skiprows=1, usecols=(1,2,3,4))
+imag = np.loadtxt(str(prefix) + "_chi_imag.csv",
+                  delimiter=",", skiprows=1, usecols=(1,2,3,4))
+chi = real + 1j*imag
+# No transpose: the imaginary part of a Hermitian chi is antisymmetric.
+\end{lstlisting}
+
+Downstream Mueller conversion uses $S=(I,Z,X,Y)$, compatible with the previously developed converter. Separate plotting and Mueller classes are outside the verification scope of this manual.
+\[
+M_{\mu\nu}=\tfrac12\sum_{mn}\chi_{mn}\Tr(S_\mu P_mS_\nu P_n^\dagger),\quad M_{00}=\Tr\chi=1.
+\]
+\begin{lstlisting}
+# Optional dependency: python -m pip install matplotlib
+import matplotlib.pyplot as plt
+for part, M in [("real", chi.real), ("imag", chi.imag)]:
+    fig, ax = plt.subplots(figsize=(5,4))
+    im = ax.imshow(M, cmap="coolwarm", vmin=-1, vmax=1,
+                   origin="upper", interpolation="nearest")
+    ax.set_xticks(range(4), ["I","X","Y","Z"])
+    ax.set_yticks(range(4), ["I","X","Y","Z"])
+    fig.colorbar(im, ax=ax); ax.set_title(part)
+    plt.show()
+\end{lstlisting}
+
+\clearpage
+\section{Physical diagnostics and model comparison}
+\[
+G=\sum_kK_k^\dagger K_k,\quad \epsilon_{TP}=\norm{G-I}_F,\quad
+ D_g=\frac{g_{max}-g_{min}}{g_{max}+g_{min}},\quad
+ \mathrm{PDL}=10\log_{10}(g_{max}/g_{min}).
+\]
+\par\noindent\begin{tabularx}{\linewidth}{Y Y}\toprule
+Diagnostics key & Interpretation \\
+\midrule
+\code{min_choi_eigenvalue}, \code{min_chi_eigenvalue} & PSD checks (tiny negatives may be round-off) \\
+\code{trace_choi}, \code{trace_chi} & Normally 2 and 1 \\
+\code{kraus_tp_error}, \code{choi_tp_error} & $G-I$ and $G^T-I$, respectively \\
+\code{chi_tp_error}, \code{tp_error_norm} & $G-I$, Frobenius norm \\
+\code{trace_nonincreasing_matrix},\newline \code{min_tni_eigenvalue} & $I-G$, minimum eigenvalue \\
+\code{diattenuation}, \code{PDL_dB} & $D_g$, PDL; inf for singular $G$ \\
+\code{design_rank}, \code{design_condition} & Identifiability / condition number \\
+\code{rho_out_trace} & Output trace for the supplied source \\
+\bottomrule
+\end{tabularx}\par
+
+The CPTP feasible set is a subset of NTP. With a correct model, informational completeness, noiseless expected counts and global optimization, both recover the same true CPTP process. Finite shot noise or SPAM mismatch removes that guarantee. At global optima $D_{NTP}\le D_{CPTP}$, but the difference alone does not establish sample PDL. For a regular full-rank model, the likelihood-ratio statistic $D_{CPTP}-D_{NTP}$ admits an asymptotic $\chi^2_3$ approximation; this need not hold near unitary/rank-deficient boundaries. Parametric bootstrap is not implemented.
+\begin{lstlisting}
+ntp, cptp = results["NTP"], results["CPTP"]
+print(np.linalg.norm(ntp["chi"] - cptp["chi"], "fro"))
+print(cptp["fval"] - ntp["fval"])
+print(ntp["diagnostics"]["PDL_dB"])
+print(qpt.counts - ntp["predicted"])
+\end{lstlisting}
+
+\clearpage
+\section{Numerical verification: test design and rerun results}
+\code{test_Quantum_EAPT.py} was rerun under Python 3.13.5, NumPy 2.3.5 and SciPy 1.17.0. The RNG seed is 2026; all assertions passed. This does not verify actual instrument acquisition. Synthetic expected counts are independently generated by applying Kraus operators and tracing projectors, allowing comparison against direct Choi prediction.
+\[
+\epsilon_J=\norm{J_{fit}-J_{true}}_F,\qquad
+\epsilon_{\mathcal J}=\frac{\norm{\mathcal J_{analytic}-\mathcal J_{central}}_F}{\norm{\mathcal J_{central}}_F}.
+\]
+\par\noindent\begin{tabularx}{\linewidth}{Y r r}\toprule
+Noiseless case & NTP $\epsilon_J$ & CPTP $\epsilon_J$ \\
+\midrule
+Full-rank CPTP, $\Psi^+$ & $7.25\times10^{-16}$ & $4.90\times10^{-16}$ \\
+Full-rank CPTP, $\Psi^-$ & $5.54\times10^{-15}$ & $5.98\times10^{-16}$ \\
+Full-rank CPTP, $\Phi^+$ & $7.86\times10^{-16}$ & $4.13\times10^{-16}$ \\
+Full-rank CPTP, $\Phi^-$ & $6.41\times10^{-16}$ & $6.40\times10^{-16}$ \\
+Identity & $4.50\times10^{-17}$ & $4.46\times10^{-16}$ \\
+Complex unitary & $6.39\times10^{-16}$ & $5.93\times10^{-16}$ \\
+Calibrated source / detector & $7.36\times10^{-16}$ & $8.12\times10^{-16}$ \\
+Non-TP filter & $8.63\times10^{-12}$ & Not a feasible truth \\
+\bottomrule
+\end{tabularx}\par
+
+Choi-error tolerances are $5\times10^{-6}$ for full-rank/calibration tests and $2\times10^{-5}$ for rank-one/PDL tests. CPTP TP error norm must be below $10^{-12}$. The PDL test uses $K=\operatorname{diag}(\sqrt{1.4},\sqrt{0.6})$ with expected PDL $10\log_{10}(1.4/0.6)\simeq3.680$ dB; CPTP deviance must exceed NTP by more than one. The rank-one CPTP identity fit ($r=1$) achieved error $2.78\times10^{-16}$.
+\par\noindent\begin{tabularx}{\linewidth}{Y r r}\toprule
+Metric & NTP & CPTP \\
+\midrule
+Jacobian relative error & $2.926\times10^{-9}$ & $5.420\times10^{-9}$ \\
+Poisson noisy deviance & 22.010099 & 22.855756 \\
+Poisson noisy PDL (dB) & 0.063905 & $9.64\times10^{-16}$ \\
+\bottomrule
+\end{tabularx}\par
+
+The central-difference step is $10^{-6}$ and the Jacobian relative-error threshold is $10^{-5}$. The noisy case is a single realization of a true zero-PDL CPTP process, not a measured statistical distribution or detection limit.
+\subsection{Additional regression checks}
+Raw/labeled CSV mapping, shuffled labels, exact chi CSV roundtrip, all four Bell states, Choi/Kraus/chi consistency, four-file end-to-end export, existing-file protection, invalid input and non-faithful source rejection all passed. Temporary folders prevent changes to actual result files.
+\clearpage
+\section{Troubleshooting and repeated analysis}
+\subsection{AttributeError: load\_counts}
+The prior macOS traceback reported \code{Did you mean: 'load_scounts'?} at \code{self.load_counts(counts)}. The inspected original uses \code{load_counts} in both the call at line 41 and the definition at line 73. A typo in the local copy is the likely cause. Rename \code{def load_scounts} to \code{def load_counts} and import in a fresh process/kernel. The local macOS file itself was not inspected.
+\begin{lstlisting}
+import sys, pathlib
+import Quantum_EAPT as module
+from Quantum_EAPT import Quantum_EAPT
+print(sys.executable, module.__file__)
+print(pathlib.Path.cwd())
+assert hasattr(Quantum_EAPT, "load_counts")
+counts = Quantum_EAPT.load_counts(FileName + ".csv")
+print(counts.shape, counts.sum())
+\end{lstlisting}
+
+\subsection{FileExistsError and overwrite behavior}
+The original calls \code{mkdir(parents=True, exist_ok=True)} at line 518, so existing directories are accepted. Lines 520--521 check for existing files; line 524 selects \code{"w"} or \code{"x"} based on overwrite. The original default is False for data protection. Prefer passing True explicitly at the call site.
+\begin{lstlisting}
+results = qpt.run_all(mode="both", file_name=FileName,
+                      output_dir=DirName, overwrite=True)
+\end{lstlisting}
+
+If overwrite should be the default, change \code{overwrite=False} to \code{overwrite=True} in \code{save_chi} line 495 and \code{run_all} line 531. No other lines need removal. Also change the original regression test's overwrite-protection call to explicitly pass \code{overwrite=False}. Neither source nor test was modified for this report.
+\par\noindent\begin{tabularx}{\linewidth}{Y Y }\toprule
+Error / symptom & Action \\
+\midrule
+FileNotFoundError & Check cwd, CSV path, interpreter \\
+Missing/duplicate setting & Check all 36 labels and header \\
+Design rank deficient & Check source and POVM calibration \\
+All starts failed / not converged & Inspect result.message, rank, counts, starts and \code{max_nfev} \\
+NTP PDL unexpectedly high & Check SPAM, drift, background and timing acceptance \\
+\bottomrule
+\end{tabularx}\par
+
+\clearpage
+\section{Function reference and verification scope}
+\par\noindent\begin{tabularx}{\linewidth}{Y Y}\toprule
+Function / group & Purpose \\
+\midrule
+\code{load_counts}, \code{_state_index} & CSV reading and label mapping (71--116) \\
+\code{ket}, \code{projector}, \code{projector_list}, \code{bell_state} & Polarization and Bell states (118--146) \\
+\code{pauli_stokes_basis} & Pauli/Stokes convention \\
+\code{kraus_to_choi}, \code{choi_to_kraus}, \code{kraus_to_chi} & Representation conversions (234--265) \\
+\code{partial_trace_output_from_choi}, \code{chi_tp_matrix} & TP matrix checks \\
+\code{apply_channel_second_qubit}, \code{predict_coincidences} & Output state, expected counts \\
+\code{fit}, \code{save_chi}, \code{run_all} & Optimization and export (411--545) \\
+\bottomrule
+\end{tabularx}\par
+
+\subsection{Future extensions and caveats}
+\begin{itemize}
+\item Absolute loss requires calibrated intensity and CP-TNI constraints; these are not implemented.
+\item Poisson likelihood assumes independent counts and known exposure/background. Source drift, detector dead time and calibration uncertainty require additional statistical modeling.
+\item Parametric bootstrap, automated likelihood-ratio tests, convex Choi optimization and hardware control are not implemented.
+\item CSV export focuses on chi real/imag, not all diagnostics or plots. A save failure does not guarantee atomic rollback of the complete output pair.
+\end{itemize}
+\textbf{Source basis.} This manual is based on the conversation's \code{Quantum_EAPT.py} and \code{test_Quantum_EAPT.py}, legacy NTP/CPTP Python files, and acquisition notebook. Numerical tables report the rerun results, rounded for display. The user's locally edited copy was not inspected.
+\textbf{Source fingerprints (SHA-256)}\par\smallskip
+{\small\code{Quantum_EAPT.py}\par\ttfamily\scriptsize 8c560076d798bdb65d8b7d479c1fa502746b3aaddbdf36520ca02719f7e0cd3b}\par
+{\small\code{test_Quantum_EAPT.py}\par\ttfamily\scriptsize d41d08ce3b0bd980949a2eb0cca86f07470a174283cda38b970cd17e78d675cd}\par
+\textbf{Reproduction:} \code{python test_Quantum_EAPT.py}; XeLaTeX: compile this source twice for the table of contents.
+\end{document}
